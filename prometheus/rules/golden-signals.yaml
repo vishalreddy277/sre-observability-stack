@@ -1,0 +1,111 @@
+groups:
+  - name: error-rate
+    interval: 30s
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[5m])) by (service)
+           / sum(rate(http_requests_total[5m])) by (service)) > 0.01
+        for: 2m
+        labels: { severity: critical, signal: errors }
+        annotations:
+          summary: "High error rate: {{ $labels.service }}"
+          description: "{{ $value | humanizePercentage }} error rate (SLO: < 1%)"
+          runbook: "https://wiki.internal/runbooks/high-error-rate"
+
+      - alert: ErrorBudgetBurnFast
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[1h])) by (service)
+           / sum(rate(http_requests_total[1h])) by (service)) > 0.144
+        for: 2m
+        labels: { severity: critical, burn_rate: fast }
+        annotations:
+          summary: "Fast SLO burn — {{ $labels.service }} exhausts budget in 2h"
+
+      - alert: ErrorBudgetBurnSlow
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[6h])) by (service)
+           / sum(rate(http_requests_total[6h])) by (service)) > 0.06
+        for: 15m
+        labels: { severity: warning, burn_rate: slow }
+        annotations:
+          summary: "Slow SLO burn — {{ $labels.service }} budget draining"
+
+  - name: latency
+    interval: 30s
+    rules:
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (service, le)
+          ) > 0.5
+        for: 3m
+        labels: { severity: critical, signal: latency }
+        annotations:
+          summary: "p99 latency breach: {{ $labels.service }}"
+          description: "p99={{ $value | humanizeDuration }} (SLO: < 500ms)"
+
+      - alert: HighP95Latency
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (service, le)
+          ) > 0.3
+        for: 5m
+        labels: { severity: warning, signal: latency }
+        annotations:
+          summary: "p95 latency elevated: {{ $labels.service }}"
+
+  - name: saturation
+    interval: 60s
+    rules:
+      - alert: PodCPUSaturation
+        expr: |
+          (sum(rate(container_cpu_usage_seconds_total{container!=""}[5m])) by (pod,namespace)
+           / sum(kube_pod_container_resource_limits{resource="cpu"}) by (pod,namespace)) > 0.80
+        for: 5m
+        labels: { severity: warning, signal: saturation }
+        annotations:
+          summary: "CPU saturation: {{ $labels.pod }}"
+
+      - alert: PodMemorySaturation
+        expr: |
+          (container_memory_working_set_bytes{container!=""}
+           / kube_pod_container_resource_limits{resource="memory"}) > 0.85
+        for: 5m
+        labels: { severity: warning, signal: saturation }
+        annotations:
+          summary: "Memory pressure: {{ $labels.pod }}"
+
+      - alert: PVCDiskSpaceLow
+        expr: (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.85
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "PVC almost full: {{ $labels.persistentvolumeclaim }}"
+
+  - name: kubernetes
+    interval: 60s
+    rules:
+      - alert: PodCrashLooping
+        expr: increase(kube_pod_container_status_restarts_total[15m]) > 3
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "CrashLoop: {{ $labels.pod }}"
+          runbook: "https://wiki.internal/runbooks/pod-crash-loop"
+
+      - alert: DeploymentReplicasMismatch
+        expr: kube_deployment_status_replicas_available != kube_deployment_spec_replicas
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Replicas mismatch: {{ $labels.deployment }}"
+
+      - alert: HPAAtMaxReplicas
+        expr: |
+          kube_horizontalpodautoscaler_status_current_replicas
+          == kube_horizontalpodautoscaler_spec_max_replicas
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "HPA at max: {{ $labels.horizontalpodautoscaler }}"
